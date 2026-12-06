@@ -21,8 +21,11 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
+import org.springframework.core.SpringProperties;
 import org.springframework.core.convert.support.DefaultConversionService;
 import org.springframework.data.web.ProjectingJackson2HttpMessageConverterUnitTests.SampleInterface;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.ServletWebRequest;
 
 /**
  * Unit tests for {@link ProxyingHandlerMethodArgumentResolver}.
@@ -72,10 +75,75 @@ public class ProxyingHandlerMethodArgumentResolverUnitTests {
 		assertThat(resolver.supportsParameter(parameter)).isFalse();
 	}
 
+	@Test // GH-3495
+	void limitsCollectionSizeWhenBindingRequestParameters() throws Exception {
+
+		var request = new MockHttpServletRequest();
+		request.addParameter("name", "Dave");
+		request.addParameter("items[" + MapDataBinder.DEFAULT_COLLECTION_LIMIT + "]", "value");
+
+		var payload = createPayload(resolver, request);
+
+		assertThat(payload.getName()).isEqualTo("Dave");
+		assertThat(payload.getItems()).isNullOrEmpty();
+	}
+
+	@Test // GH-3495
+	void bindsCollectionWithinDefaultSizeLimit() throws Exception {
+
+		var request = new MockHttpServletRequest();
+		request.addParameter("items[" + (MapDataBinder.DEFAULT_COLLECTION_LIMIT - 1) + "]", "value");
+
+		var payload = createPayload(resolver, request);
+
+		assertThat(payload.getItems()).hasSize(MapDataBinder.DEFAULT_COLLECTION_LIMIT);
+	}
+
+	@Test // GH-3495
+	void considersCollectionSizeLimitConfiguredViaSpringProperties() throws Exception {
+
+		try {
+
+			SpringProperties.setProperty(ProxyingHandlerMethodArgumentResolver.COLLECTION_SIZE_LIMIT_PARAM, "10");
+
+			var limitedResolver = new ProxyingHandlerMethodArgumentResolver(() -> new DefaultConversionService(), true);
+
+			var withinLimit = new MockHttpServletRequest();
+			withinLimit.addParameter("items[9]", "value");
+
+			assertThat(createPayload(limitedResolver, withinLimit).getItems()).hasSize(10);
+
+			var beyondLimit = new MockHttpServletRequest();
+			beyondLimit.addParameter("items[10]", "value");
+
+			assertThat(createPayload(limitedResolver, beyondLimit).getItems()).isNullOrEmpty();
+
+		} finally {
+			SpringProperties.setProperty(ProxyingHandlerMethodArgumentResolver.COLLECTION_SIZE_LIMIT_PARAM, null);
+		}
+	}
+
+	private static CollectionPayload createPayload(ProxyingHandlerMethodArgumentResolver resolver,
+			MockHttpServletRequest request) throws Exception {
+
+		var method = Controller.class.getMethod("with", CollectionPayload.class);
+		var parameter = new MethodParameter(method, 0);
+
+		return (CollectionPayload) resolver.createAttribute("payload", parameter, null, new ServletWebRequest(request));
+	}
+
 	@ProjectedPayload
 	interface AnnotatedInterface {}
 
 	interface UnannotatedInterface {}
+
+	@ProjectedPayload
+	public interface CollectionPayload {
+
+		String getName();
+
+		List<Object> getItems();
+	}
 
 	interface Controller {
 
@@ -86,5 +154,7 @@ public class ProxyingHandlerMethodArgumentResolverUnitTests {
 		void with(SampleInterface param);
 
 		void with(List<Object> param);
+
+		void with(CollectionPayload param);
 	}
 }
